@@ -49,9 +49,12 @@ PDFs → GROBID (structure) → ingest.py → raw.jsonl → chunk.py → docs.js
 
 ## Table of Contents
 
-- [Quick Start (Docker Compose)](#quick-start-docker-compose)
+- [Quick Start](#quick-start)
+  - [Host-side prerequisites](#host-side-prerequisites-install-once)
+  - [1. Clone and configure](#1-clone-and-configure)
+  - [2. Three host-side setup steps](#2-three-host-side-setup-steps)
+  - [3. Start the containers and use the admin panel](#3-start-the-containers-and-use-the-admin-panel)
 - [Manual Setup](#manual-setup)
-  - [Prerequisites](#prerequisites)
   - [1. Clone and Setup](#1-clone-and-setup)
   - [2. Python Environment](#2-python-environment)
   - [3. Build llama.cpp](#3-build-llamacpp)
@@ -69,44 +72,100 @@ PDFs → GROBID (structure) → ingest.py → raw.jsonl → chunk.py → docs.js
 
 ---
 
-## Quick Start (Docker Compose)
+## Quick Start
 
-The fastest way to get everything running:
+Docker Compose runs three services in containers: GROBID, the management UI, and Open-WebUI. **It does not install Rust, Python, or your GPU toolchain** — those live on the host because the RAG API and `llama-server` need direct GPU access. Plan for a bit of host-side setup before the admin panel can do its job.
+
+### Host-side prerequisites (install once)
+
+| Requirement | Version | Notes |
+|-------------|---------|-------|
+| Python | 3.11–3.12 | For preprocessing scripts |
+| Rust | nightly | For the RAG API (install via `rustup`) |
+| Docker | 20+ | For the three containerized services |
+| CMake | 3.14+ | For the llama.cpp build |
+| GPU | NVIDIA (CUDA) or AMD (ROCm) | For LLM inference and ONNX |
+
+**Installing Rust** (if you don't already have it):
 
 ```bash
-git clone https://github.com/Nils19/llmsforexportcontrolledresearch.git
-cd llmsforexportcontrolledresearch
+# Install rustup (the Rust toolchain manager)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
-# Start GROBID, management UI, and OpenWebUI
-docker compose up -d --build
-
-# Management UI: http://localhost:9000
-# OpenWebUI:     http://localhost:3001
-# GROBID:        http://localhost:8070
+# Reload your shell environment, then switch to nightly
+source "$HOME/.cargo/env"
+rustup default nightly
+rustup update
 ```
 
-Then start the RAG API natively (needs GPU):
+On Debian/Ubuntu you may also need `build-essential` and `pkg-config` for native crates:
 
 ```bash
-# Build llama.cpp first (see section below), then:
+sudo apt install build-essential pkg-config libssl-dev
+```
+
+### 1. Clone and configure
+
+```bash
+git clone --recursive https://github.com/Nils19/llmsforexportcontrolledresearch.git
+cd llmsforexportcontrolledresearch
+mkdir -p models/onnx pdfs data logs
+```
+
+> If you cloned without `--recursive`, run `git submodule update --init` to fetch the `llama.cpp` source.
+
+**Set your admin password** before starting any services. The management UI defaults to `password` / `change-this-in-production`, which you do not want on any machine with a network interface:
+
+```bash
+cat > .env <<'EOF'
+ADMIN_PASSWORD=pick-something-real
+SESSION_SECRET_KEY=$(openssl rand -hex 32)
+EOF
+```
+
+### 2. Three host-side setup steps
+
+Do these once; after that the management UI handles everything.
+
+1. **Python environment + dependencies** — see [Manual Setup §2](#2-python-environment)
+2. **Build `llama.cpp` for your GPU** — see [Manual Setup §3](#3-build-llamacpp)
+3. **Export embedding + reranker models to ONNX** — see [Manual Setup §5](#5-export-models-to-onnx)
+
+### 3. Start the containers and use the admin panel
+
+```bash
+docker compose up -d --build
+```
+
+| Service | URL |
+|---------|-----|
+| Management UI | http://localhost:9000 |
+| Open-WebUI (chat) | http://localhost:3001 |
+| GROBID | http://localhost:8070 |
+
+Log into the management UI with the password you set in `.env`. From there you can:
+
+- Upload PDFs (or drop them in `pdfs/`)
+- Run preprocessing (ingest → chunk → embed) with one click
+- Drop `.gguf` files into `models/` and pick one from the dropdown
+- **Start the RAG API** (the UI calls `cargo build --release` and launches the Rust binary on the host with GPU access)
+- Run benchmarks and view system health
+
+No terminal needed after the initial setup.
+
+### If you prefer the terminal
+
+```bash
 cd rag-api && cargo run --release
 ```
 
-Or use the management UI at `http://localhost:9000` to start/stop the RAG API, upload PDFs, and run preprocessing.
+Useful while developing the RAG API itself; for day-to-day use, the management UI is easier.
 
 ---
 
 ## Manual Setup
 
-### Prerequisites
-
-| Requirement | Version | Notes |
-|-------------|---------|-------|
-| Python | 3.10+ | 3.11 recommended |
-| Rust | nightly | `rustup default nightly` |
-| Docker | 20+ | For GROBID and OpenWebUI |
-| CMake | 3.14+ | For llama.cpp build |
-| GPU | NVIDIA (CUDA) or AMD (ROCm) | For LLM inference and ONNX |
+Detailed reference for the three host-side setup steps, plus the optional terminal-only preprocessing flow. Prerequisites are listed in [Quick Start](#host-side-prerequisites-install-once).
 
 ### 1. Clone and Setup
 
