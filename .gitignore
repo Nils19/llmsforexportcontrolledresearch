@@ -1,0 +1,56 @@
+.aider*
+
+# Python
+.venv/
+basilisk/
+venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+.pytest_cache/
+
+# Rust
+rag-api/target/
+
+# Environment / secrets
+.env
+.env.local
+
+# Logs / temp
+*.log
+nohup.out
+logs/
+main.log
+texput.log
+
+# Data / models (large, local)
+data/
+models/
+pdfs/
+report/
+
+# Benchmarks / scratch directories (local only)
+benchmarks/
+scripts/
+basilisk-training/
+benchmarks/results/
+benchmarks/**/__pycache__/
+
+# Tool / editor caches
+.claude/
+.aider*
+preprocess/__pycache__/
+management-service/__pycache__/
+
+# One-off scripts / local data
+copy_iac25_pdfs.sh
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

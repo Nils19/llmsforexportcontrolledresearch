@@ -1,0 +1,178 @@
+# =============================================================================
+# RAG System — One-Stop Docker Compose
+# =============================================================================
+#
+# Usage:
+#   docker compose up -d              # Start grobid, management, open-webui
+#   docker compose up -d --build      # Rebuild and start
+#   docker compose logs -f            # Follow all logs
+#   docker compose down               # Stop grobid, management, open-webui
+#
+# IMPORTANT: docker compose up does NOT start the RAG API or llama-server.
+#   - Start RAG API from management UI (http://localhost:9000) or manually:
+#     cd rag-api && RAG_LLAMA_UBATCH=512 RAG_LLAMA_BATCH=12288 RAG_LLAMA_THREADS=16 cargo run --release
+#
+# IMPORTANT: docker compose down does NOT stop the RAG API or llama-server.
+#   - Stop them from management UI (Stop RAG API button) or manually:
+#     pkill -f rag-api && pkill -f llama-server
+#
+# Services:
+#   - grobid          (port 8070)  PDF structure extraction
+#   - management      (port 9000)  Admin UI — upload PDFs, manage models, run preprocessing, start/stop RAG API
+#   - open-webui      (port 3001)  Chat frontend
+#
+# The RAG API (port 8080) runs natively on the host because it needs:
+#   - Direct GPU access (ROCm/CUDA) for llama-server + ONNX inference
+#   - The llama.cpp binary (build-specific to your GPU)
+#
+# =============================================================================
+#
+# Fixed project name: admin runs compose with cwd /workspace inside the
+# management container; without this, Compose would use project "workspace"
+# and spawn a second open-webui on host port 3001 (bind conflict / restart loop).
+#
+name: llmsforexportcontrolreasearch
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # GROBID — Scientific PDF structure extraction
+  # Used by the preprocessing pipeline (ingest.py --use-grobid)
+  # ---------------------------------------------------------------------------
+  grobid:
+    image: grobid/grobid:0.8.1
+    ports:
+      - "8070:8070"
+    environment:
+      - GROBID_CONSOLIDATE_CITATIONS=0
+      - GROBID_CONSOLIDATE_HEADER=0
+    networks:
+      - rag-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 5 bash -c 'cat < /dev/null > /dev/tcp/localhost/8070' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 90s
+
+  # ---------------------------------------------------------------------------
+  # Management Service — Admin panel for the RAG system
+  # Upload PDFs, select models, run preprocessing, start/stop RAG API
+  # Access at http://localhost:9000
+  # ---------------------------------------------------------------------------
+  management:
+    build:
+      context: ./management-service
+      dockerfile: Dockerfile
+    # Host network so management can:
+    #   - Start/stop the RAG API + llama-server on the host
+    #   - Reach GROBID on localhost:8070
+    #   - Serve on localhost:9000
+    network_mode: host
+    pid: host
+    privileged: true
+    volumes:
+      # Mount the project root so management can access everything
+      - .:/workspace
+      # Admin UI can run `docker compose pull` for Open WebUI / GROBID (host Docker daemon)
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - BASE_DIR=/workspace
+      # Use host basilisk venv (includes ROCm PyTorch).
+      - BASILISK_PYTHON=/workspace/basilisk/bin/python3
+      - HOST_PROJECT_DIR=${PWD}
+      # Host login name so RAG cargo build uses that user's rustup (~/.rustup), not root's.
+      - RAG_BUILD_USER=${RAG_BUILD_USER:-${USER}}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-"password"}  # Change this in production!
+      - SESSION_SECRET_KEY=${SESSION_SECRET_KEY:-change-this-in-production}
+      - GROBID_URL=http://localhost:8070
+      # Paths for RAG API when started from management UI (uses /workspace since project is mounted there)
+      - LLAMA_SERVER_PATH=/workspace/llama.cpp/build-cuda/bin/llama-server
+      # - LLAMA_SERVER_PATH=/workspace/llama.cpp/build-rocm/bin/llama-server
+      # Passed to RAG API when started from management UI
+      - RAG_LLAMA_UBATCH=512
+      - RAG_LLAMA_BATCH=12288
+      - RAG_LLAMA_THREADS=16
+      - RAG_ENABLE_RERANKER=1
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Open-WebUI — Chat frontend
+  # Connects to the RAG API on the host (port 8080)
+  # Access at http://localhost:3001
+  # ---------------------------------------------------------------------------
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    network_mode: host
+    environment:
+      - PORT=3001
+      - OPENAI_API_BASE_URL=http://127.0.0.1:8080/v1
+      - OPENAI_API_KEY=dummy
+      # Polling-only can cause flaky Socket.IO / "stuck loading" with some browsers; set true if behind a compatible proxy.
+      - ENABLE_WEBSOCKET_SUPPORT=${OPEN_WEBUI_WEBSOCKET:-true}
+      - CORS_ALLOW_ORIGIN=*
+      - ENABLE_SIGNUP=True
+      - DEFAULT_USER_ROLE=pending
+      - ENABLE_LOGIN_FORM=True
+      # MUST match the URL you type in the browser (scheme + host + port). If you use a LAN IP or hostname, set OPEN_WEBUI_URL.
+      - WEBUI_URL=${OPEN_WEBUI_URL:-http://localhost:3001}
+    volumes:
+      - open-webui-data:/app/backend/data
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Preprocessing (on-demand, run manually)
+  # docker compose run --rm preprocessing
+  # ---------------------------------------------------------------------------
+  preprocessing:
+    build:
+      context: .
+      dockerfile: Dockerfile.preprocessing
+    profiles: ["preprocessing"]  # Only runs when explicitly requested
+    network_mode: host           # Reaches GROBID on localhost:8070
+    volumes:
+      - ./pdfs:/work/pdfs:ro
+      - ./data:/work/data
+      - ./models:/work/models:ro
+    environment:
+      - IN_DIR=/work/pdfs
+      - OUT_DIR=/work/data
+      - GROBID_URL=http://localhost:8070
+
+  # ---------------------------------------------------------------------------
+  # Monitoring (optional — uncomment to enable)
+  # ---------------------------------------------------------------------------
+  # prometheus:
+  #   image: prom/prometheus:latest
+  #   ports:
+  #     - "9090:9090"
+  #   volumes:
+  #     - ./ops/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+  #     - prometheus-data:/prometheus
+  #   networks:
+  #     - rag-network
+  #   restart: unless-stopped
+
+  # grafana:
+  #   image: grafana/grafana:latest
+  #   ports:
+  #     - "3000:3000"
+  #   volumes:
+  #     - grafana-data:/var/lib/grafana
+  #   environment:
+  #     - GF_SECURITY_ADMIN_PASSWORD=admin
+  #   networks:
+  #     - rag-network
+  #   depends_on:
+  #     - prometheus
+  #   restart: unless-stopped
+
+networks:
+  rag-network:
+    driver: bridge
+
+volumes:
+  open-webui-data:
+  # prometheus-data:
+  # grafana-data:

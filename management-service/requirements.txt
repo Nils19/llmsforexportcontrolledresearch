@@ -1,0 +1,5 @@
+fastapi==0.115.0
+uvicorn==0.32.0
+python-multipart==0.0.12
+psutil==6.1.0
+itsdangerous>=2.1.0

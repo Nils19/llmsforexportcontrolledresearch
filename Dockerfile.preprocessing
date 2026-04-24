@@ -1,0 +1,25 @@
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+# System deps for OCR and PDF
+RUN apt-get update && apt-get install -y --no-install-recommends \ 
+    ghostscript tesseract-ocr tesseract-ocr-eng poppler-utils ca-certificates \
+    libgl1 git libglib2.0-0 libsm6 libxext6 libxrender1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Python deps
+COPY requirements.txt .
+RUN pip install -r requirements.txt
+
+# App code
+COPY preprocess/ /app/preprocess/
+COPY export_to_onnx.py /app/        
+COPY preprocess/run_all.sh /app/preprocess/run_all.sh
+RUN chmod +x /app/preprocess/run_all.sh
+
+# By default, run the whole pipeline and exit
+ENTRYPOINT ["/bin/bash", "-lc"]
+CMD ["/app/preprocess/run_all.sh"]
